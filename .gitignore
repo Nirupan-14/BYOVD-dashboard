@@ -1,0 +1,22 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+!.env.local.example
+
+# Next.js
+.next/
+out/
+build/
+
+# Dependencies
+node_modules/
+
+# TypeScript
+*.tsbuildinfo
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
