@@ -2,6 +2,13 @@ import type { BlocklistResponse, BlocklistRunDetailResponse, BlocklistRunsRespon
 
 const BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
+export function preferredSourceScope(): "current_device" | "project_csv" {
+  if (typeof window === "undefined") return "project_csv";
+  const ua = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = (ua.userAgentData?.platform || navigator.platform || "").toLowerCase();
+  return platform.includes("win") ? "current_device" : "project_csv";
+}
+
 async function apiGet<T>(path: string, params?: Record<string, string | number | undefined | null>): Promise<T> {
   const url = new URL(path, BASE);
   if (params) {
@@ -9,58 +16,63 @@ async function apiGet<T>(path: string, params?: Record<string, string | number |
       if (v !== undefined && v !== null && String(v) !== "") url.searchParams.set(k, String(v));
     });
   }
-  const res = await fetch(url.toString(), { cache: "no-store" });
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), { cache: "no-store" });
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "Network error";
+    throw new Error(`Cannot reach backend API at ${url.origin} (${msg}). Ensure FastAPI is running on ${BASE}.`);
+  }
   if (!res.ok) {
     let detail = `Request failed (${res.status})`;
-    try { const j = await res.json(); detail = j.detail || detail; } catch { /* ignore */ }
+    try { const j = await res.json(); detail = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail || detail); } catch { /* ignore */ }
+    throw new Error(detail);
+  }
+  return res.json() as Promise<T>;
+}
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const url = new URL(path, BASE);
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), init);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "Network error";
+    throw new Error(`Cannot reach backend API at ${url.origin} (${msg}). Ensure FastAPI is running on ${BASE}.`);
+  }
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const j = await res.json();
+      detail = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail || detail);
+    } catch { /* ignore */ }
     throw new Error(detail);
   }
   return res.json() as Promise<T>;
 }
 
 async function apiPost<T>(path: string, body?: unknown): Promise<T> {
-  const url = new URL(path, BASE);
-  const res = await fetch(url.toString(), {
+  return requestJson<T>(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
-    try { const j = await res.json(); detail = j.detail || detail; } catch { /* ignore */ }
-    throw new Error(detail);
-  }
-  return res.json() as Promise<T>;
 }
 
 async function apiPut<T>(path: string, body: unknown): Promise<T> {
-  const url = new URL(path, BASE);
-  const res = await fetch(url.toString(), {
+  return requestJson<T>(path, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
-    try { const j = await res.json(); detail = j.detail || detail; } catch { /* ignore */ }
-    throw new Error(detail);
-  }
-  return res.json() as Promise<T>;
 }
 
 async function apiPatch<T>(path: string, body?: unknown): Promise<T> {
-  const url = new URL(path, BASE);
-  const res = await fetch(url.toString(), {
+  return requestJson<T>(path, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
-    try { const j = await res.json(); detail = j.detail || detail; } catch { /* ignore */ }
-    throw new Error(detail);
-  }
-  return res.json() as Promise<T>;
 }
 
 export type AIStatus = { provider: string; model: string; configured: boolean; enabled: boolean; base_url: string; message: string; };
@@ -141,23 +153,27 @@ export const api = {
   overview: () => apiGet<OverviewResponse>(`/api/overview`),
   drivers: (p: Record<string, string | number>) => apiGet<DriverInventoryPageResponse>(`/api/drivers`, p),
   driverInventory: () => apiGet<DriverInventoryResponse>(`/api/drivers/inventory`),
+  driverScanStatus: () => apiGet<DriverInventoryResponse>(`/api/drivers/scan/status`),
+  driverScan: (scanId: string) => apiGet<Record<string, unknown>>(`/api/drivers/scan/${encodeURIComponent(scanId)}`),
   scanDrivers: () => apiPost<DriverInventoryResponse>(`/api/drivers/scan`),
-  cancelDriverScan: () => apiPost<{ cancel_requested: boolean; message: string }>(`/api/drivers/scan/cancel`),
-  driverInventoryExportUrl: () => new URL(`/api/drivers/inventory/export`, BASE).toString(),
+  cancelDriverScan: (scanId?: string) => apiPost<{ cancel_requested: boolean; message: string }>(
+    scanId ? `/api/drivers/scan/${encodeURIComponent(scanId)}/cancel` : `/api/drivers/scan/cancel`,
+  ),
+  driverInventoryExportUrl: (source = "current_device") => new URL(`/api/drivers/inventory/export?source=${encodeURIComponent(source)}`, BASE).toString(),
   driver: (id: string) => apiGet<DriverDetailResponse>(`/api/drivers/${encodeURIComponent(id)}`),
   blocklist: (p: Record<string, string | number>) => apiGet<BlocklistResponse>(`/api/blocklist`, p),
   blocklistSummary: () => apiGet<Omit<BlocklistResponse, "items" | "total" | "page" | "page_size" | "total_pages" | "charts">>(`/api/blocklist/summary`),
   analyzeBlocklist: () => apiPost<BlocklistResponse>(`/api/blocklist/analyze`),
   blocklistRuns: (limit = 50) => apiGet<BlocklistRunsResponse>(`/api/blocklist/runs`, { limit }),
   blocklistRun: (runId: string, params?: Record<string, string | number>) => apiGet<BlocklistRunDetailResponse>(`/api/blocklist/runs/${encodeURIComponent(runId)}`, params),
-  blocklistExportUrl: () => new URL(`/api/blocklist/export`, BASE).toString(),
+  blocklistExportUrl: (source = "current_device") => new URL(`/api/blocklist/export?source=${encodeURIComponent(source)}`, BASE).toString(),
   cves: (p: Record<string, string | number>) => apiGet<CveAnalysisResponse>(`/api/cves`, p),
   cveSummary: () => apiGet<Omit<CveAnalysisResponse, "items" | "total" | "page" | "page_size" | "total_pages">>(`/api/cves/summary`),
   analyzeCves: () => apiPost<CveAnalysisResponse>(`/api/cves/analyze`),
   cveRuns: (limit = 50) => apiGet<CveRunsResponse>(`/api/cves/runs`, { limit }),
   cveRun: (runId: string, params?: Record<string, string | number>) => apiGet<CveRunDetailResponse>(`/api/cves/runs/${encodeURIComponent(runId)}`, params),
   cveDriverEvidence: (driverId: string) => apiGet<{ device: import("./types").DriverDeviceInfo | null; analysis_status: string; driver_id: string; items: import("./types").CveResult[]; total: number }>(`/api/cves/driver/${encodeURIComponent(driverId)}`),
-  cveExportUrl: () => new URL(`/api/cves/export`, BASE).toString(),
+  cveExportUrl: (source = "current_device") => new URL(`/api/cves/export?source=${encodeURIComponent(source)}`, BASE).toString(),
   evidence: (p: Record<string, string | number | undefined>) => apiGet<DriverEvidenceResponse>(`/api/evidence`, p),
   evidenceSummary: () => apiGet<Omit<DriverEvidenceResponse, "items" | "total" | "page" | "page_size" | "total_pages">>(`/api/evidence/summary`),
   evidenceDriver: (driverId: string) => apiGet<DriverEvidenceDetailResponse>(`/api/evidence/driver/${encodeURIComponent(driverId)}`),

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowUpRight, Bell, Bug, Database, FileWarning, Hash,
-  HardDrive, History, RefreshCw, ShieldAlert,
+  HardDrive, History, Play, RefreshCw, ShieldAlert, Square,
 } from "lucide-react";
 import Link from "next/link";
 import { api } from "@/lib/api";
@@ -63,6 +63,8 @@ export default function OverviewPage() {
   const [sectionErrors, setSectionErrors] = useState<Record<string, string>>({});
   const [refreshingSection, setRefreshingSection] = useState<string | null>(null);
   const [refreshFeedback, setRefreshFeedback] = useState<Record<string, RefreshFeedback | undefined>>({});
+  const [scanStarting, setScanStarting] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
   const refreshLock = useRef(false);
 
   const load = useCallback(async () => {
@@ -105,6 +107,32 @@ export default function OverviewPage() {
 
   useEffect(() => { void load(); }, [load]);
   useDashboardSnapshotRefresh(load);
+  useEffect(() => {
+    const inventory = data?.device_inventory;
+    const analyzing = inventory?.latest_attempt?.analysis_pipeline?.status === "running";
+    if (loading || (inventory?.scan_status !== "running" && !analyzing)) return;
+    const timer = window.setTimeout(() => { void load(); }, 1500);
+    return () => window.clearTimeout(timer);
+  }, [
+    data?.device_inventory?.scan_status,
+    data?.device_inventory?.latest_attempt?.analysis_pipeline?.status,
+    loading,
+    load,
+  ]);
+
+  const scanNow = async () => {
+    if (scanStarting) return;
+    setScanStarting(true);
+    setScanError(null);
+    try {
+      await api.scanDrivers();
+      await load();
+    } catch (error) {
+      setScanError(error instanceof Error ? error.message : "Could not start the driver scan.");
+    } finally {
+      setScanStarting(false);
+    }
+  };
 
   const runSectionRefresh = async (section: string, action: () => Promise<string>) => {
     if (refreshLock.current) return;
@@ -192,6 +220,25 @@ export default function OverviewPage() {
   };
 
   const kpis = data?.kpis;
+  const inventory = data?.device_inventory;
+  const pipelineStatus = inventory?.latest_attempt?.analysis_pipeline?.status;
+  const inventoryStatus = pipelineStatus === "running"
+    ? "ANALYSING"
+    : inventory?.scan_status === "running"
+      ? "SCANNING"
+    : inventory?.scan_status === "failed"
+      ? "FAILED"
+      : inventory?.scan_status === "cancelled"
+        ? "CANCELLED"
+        : inventory?.scan_status === "success"
+          ? inventory.inventory_freshness === "stale" ? "STALE" : "COMPLETED"
+          : inventory?.scan_status === "not_scanned"
+            ? "NOT SCANNED"
+            : "UNAVAILABLE";
+  const inventoryStatusTone = inventoryStatus === "COMPLETED" ? "green"
+    : inventoryStatus === "SCANNING" || inventoryStatus === "ANALYSING" ? "blue"
+      : inventoryStatus === "FAILED" ? "red"
+        : inventoryStatus === "STALE" ? "yellow" : "gray";
   const metricAvailable = (key: string) => Boolean(data?.metric_availability?.[key]);
   const latestRun = monitorRuns?.items?.[0];
   const activeRunId = monitorStatus?.worker_alive ? monitorStatus.current_run_id : null;
@@ -240,13 +287,22 @@ export default function OverviewPage() {
         title="Security Operations Overview"
         description="Evidence-based BYOVD research dashboard. Metrics use project outputs and stored monitoring records; the dashboard is read-only."
         actions={
-          <button
-            onClick={() => void load()}
-            disabled={loading}
-            className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm hover:bg-white/5 disabled:opacity-60"
-          >
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />Refresh
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => void load()}
+              disabled={loading}
+              className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm hover:bg-white/5 disabled:opacity-60"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />Refresh
+            </button>
+            <button
+              onClick={() => void scanNow()}
+              disabled={scanStarting || inventory?.scan_status === "running" || inventory?.scan_status === "unsupported"}
+              className="inline-flex items-center gap-2 rounded-md bg-primary px-3 py-2 text-sm text-white hover:bg-primary/90 disabled:opacity-60"
+            >
+              <Play className="h-4 w-4" />{scanStarting ? "Starting..." : "Scan Now"}
+            </button>
+          </div>
         }
       />
 
@@ -259,8 +315,8 @@ export default function OverviewPage() {
             <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
               <CardTitle>Dashboard Data Snapshot</CardTitle>
               <div className="flex flex-wrap items-center gap-2">
-                <Badge tone={data.dashboard_data_source === "monitoring" ? "green" : "gray"}>
-                  {data.dashboard_data_source === "monitoring" ? "Isolated monitoring run" : "Canonical research data"}
+                <Badge tone={data.dashboard_data_source === "device_inventory" ? "green" : data.dashboard_data_source === "monitoring" ? "green" : "gray"}>
+                  {data.dashboard_data_source === "device_inventory" ? "Latest device inventory" : data.dashboard_data_source === "monitoring" ? "Isolated monitoring run" : "Canonical research data"}
                 </Badge>
                 <span className="text-xs text-muted">Dashboard refreshed {formatDate(data.last_refreshed)}</span>
               </div>
@@ -279,12 +335,74 @@ export default function OverviewPage() {
                 </p>
               )}
               {data.dashboard_data_message && data.monitoring_run && <p className="mt-3 text-xs text-amber-200">{data.dashboard_data_message}</p>}
+              {data.dashboard_data_source === "device_inventory" && (
+                <div className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
+                  <div><div className="text-xs text-muted">Latest successful scan</div><div className="text-slate-200">{formatDate(data.last_refreshed)}</div></div>
+                  <div><div className="text-xs text-muted">Current scan status</div><div className="text-slate-200">{data.latest_monitoring_run?.status || data.monitoring_run?.status || "unknown"}</div></div>
+                  <div><div className="text-xs text-muted">Latest analysis status</div><div className="text-slate-200">{data.latest_analysis_attempt?.status || data.latest_analysis_run?.status || "not analyzed"}</div></div>
+                  <div><div className="text-xs text-muted">Device</div><div className="text-slate-200">{data.monitoring_run?.hostname || "?"}</div></div>
+                </div>
+              )}
               {!data.monitoring_run && data.latest_monitoring_run && (
                 <p className="mt-3 text-xs text-muted">
                   Latest scan attempt: <span className="font-mono text-slate-300">{data.latest_monitoring_run.run_id || "—"}</span>
                   {" · "}{data.latest_monitoring_run.status || "unknown"}{" · "}{formatDate(data.latest_monitoring_run.scan_time)}
                 </p>
               )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-3">
+              <CardTitle>Current Device Inventory</CardTitle>
+              <Badge tone={inventoryStatusTone}>{inventoryStatus}</Badge>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {scanError && <p role="alert" className="rounded border border-red-500/30 bg-red-500/5 p-3 text-sm text-red-200">{scanError}</p>}
+              {inventory?.error && <p role="alert" className="rounded border border-red-500/30 bg-red-500/5 p-3 text-sm text-red-200">{inventory.error}</p>}
+              {inventory?.device ? (
+                <>
+                  <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2 xl:grid-cols-4">
+                    <div><div className="text-xs text-muted">Device</div><div className="text-slate-200">{inventory.device.hostname}</div></div>
+                    <div><div className="text-xs text-muted">Windows version / build</div><div className="text-slate-200">{inventory.device.windows_version} · {inventory.device.windows_build || "Unavailable"}</div></div>
+                    <div><div className="text-xs text-muted">Last successful inventory</div><div className="text-slate-200">{formatDate(inventory.last_successful_scan_at)}</div></div>
+                    <div><div className="text-xs text-muted">Current scan ID</div><div className="break-all font-mono text-slate-200">{inventory.current_scan_id || inventory.latest_attempt?.run_id || "—"}</div></div>
+                  </div>
+                  {inventory.scan_status === "running" && (
+                    <p className="text-sm text-sky-200">
+                      {inventory.latest_attempt?.current_stage
+                        ? `Stage: ${inventory.latest_attempt.current_stage.replace(/_/g, " ")}`
+                        : "Driver discovery is starting."}
+                      {" · "}{inventory.latest_attempt?.progress?.drivers_processed ?? 0}
+                      {inventory.latest_attempt?.progress?.drivers_total != null
+                        ? ` / ${inventory.latest_attempt.progress.drivers_total} drivers processed`
+                        : " drivers processed"}
+                    </p>
+                  )}
+                  {pipelineStatus === "running" && (
+                    <p className="text-sm text-sky-200">
+                      Analysis stage: {inventory.latest_attempt?.analysis_pipeline?.current_stage?.replace(/_/g, " ") || "starting"}
+                      {" · "}Inventory scan: <span className="font-mono">{inventory.latest_attempt?.analysis_pipeline?.inventory_scan_id || inventory.latest_attempt?.run_id}</span>
+                    </p>
+                  )}
+                  {pipelineStatus === "failed" && inventory.latest_attempt?.analysis_pipeline?.error && (
+                    <p role="alert" className="text-sm text-red-200">{inventory.latest_attempt.analysis_pipeline.error}</p>
+                  )}
+                  <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
+                    <span>Discovered: {inventory.available ? countText(inventory.summary.total) : "Unavailable"}</span>
+                    <span>Running: {inventory.available ? countText(inventory.summary.running) : "Unavailable"}</span>
+                    <span>Stopped: {inventory.available ? countText(inventory.summary.stopped) : "Unavailable"}</span>
+                    <span>SHA256 available: {inventory.available ? countText(inventory.summary.hashes_available) : "Unavailable"}</span>
+                    <span>Missing SHA256: {inventory.available ? countText(inventory.summary.hashes_missing) : "Unavailable"}</span>
+                    <span>Missing paths: {inventory.available ? countText(inventory.summary.missing_paths) : "Unavailable"}</span>
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm text-muted">Current Windows device inventory is unavailable on this backend host.</p>
+              )}
+              <Link href="/drivers" className="inline-flex items-center gap-1 text-sm text-primary hover:underline">
+                Open Driver Inventory <ArrowUpRight className="h-4 w-4" />
+              </Link>
             </CardContent>
           </Card>
 
@@ -305,6 +423,9 @@ export default function OverviewPage() {
             </div>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
               <StatCard title="Discovered Drivers" value={countText(kpis?.total_discovered_drivers, metricAvailable("total_discovered_drivers"))} icon={HardDrive} tone="blue" subtitle="Driver inventory records" />
+              <StatCard title="Running Drivers" value={countText(kpis?.running_drivers, metricAvailable("running_drivers"))} icon={Play} tone="green" subtitle="Reported by the inventory scan" />
+              <StatCard title="Stopped Drivers" value={countText(kpis?.stopped_drivers, metricAvailable("stopped_drivers"))} icon={Square} tone="gray" subtitle="Reported by the inventory scan" />
+              <StatCard title="Missing Paths" value={countText(kpis?.drivers_with_missing_files, metricAvailable("drivers_with_missing_files"))} icon={FileWarning} tone="yellow" subtitle="Paths without a readable driver file" />
               <StatCard title="Valid SHA256" value={countText(kpis?.drivers_with_valid_sha256, metricAvailable("drivers_with_valid_sha256"))} icon={Hash} tone="blue" subtitle="Hash-based evidence available" />
               <StatCard title="Missing / Invalid SHA256" value={countText(kpis?.drivers_with_missing_or_invalid_sha256, metricAvailable("drivers_with_missing_or_invalid_sha256"))} icon={FileWarning} tone="yellow" subtitle="Hash joins are limited" />
               <StatCard title="Blocklist Hash Matches" value={countText(kpis?.potential_blocklist_matches, metricAvailable("potential_blocklist_matches"))} icon={ShieldAlert} tone="gray" subtitle="Potential hash matches; verify evidence" />

@@ -94,6 +94,9 @@ export interface OverviewResponse {
   data_sources: DataSourceStatus[];
   monitoring_run?: MonitoringRunMetadata | null;
   latest_monitoring_run?: MonitoringRunMetadata | null;
+  latest_analysis_run?: MonitoringRunMetadata | null;
+  latest_analysis_attempt?: MonitoringRunMetadata | null;
+  device_inventory?: (DriverInventoryMetadata & { available: boolean }) | null;
   dashboard_data_source?: "monitoring" | "canonical" | string;
   dashboard_data_message?: string | null;
   warnings: { level: string; code: string; message: string; context?: Record<string, unknown> }[];
@@ -105,6 +108,8 @@ export interface MonitoringRunMetadata {
   scan_time?: string | null;
   platform?: string | null;
   status?: string | null;
+  source?: string | null;
+  hostname?: string | null;
 }
 
 export interface PaginatedResponse<T = any> {
@@ -264,6 +269,13 @@ export interface DriverScanMetadata {
     duration_seconds?: number | null;
     error?: string | null;
   }>;
+  analysis_pipeline?: {
+    status: string;
+    inventory_scan_id?: string;
+    current_stage?: string | null;
+    error?: string | null;
+    stages?: Record<string, { status?: string; error?: string | null }>;
+  };
 }
 
 export interface DriverInventorySummary {
@@ -277,13 +289,23 @@ export interface DriverInventorySummary {
 
 export interface DriverInventoryMetadata {
   data_source: string;
+  source_scope?: string;
+  source_file?: string | null;
+  source_record_count?: number | null;
   scan_status: string;
   device: DriverDeviceInfo | null;
   latest_scan: DriverScanMetadata | null;
   latest_attempt: DriverScanMetadata | null;
+  current_scan_id?: string | null;
   last_successful_scan_at: string | null;
+  inventory_freshness?: "current" | "stale" | "not_scanned" | "unavailable" | string;
+  is_stale?: boolean | null;
+  scan_freshness_hours?: number | null;
   summary: DriverInventorySummary;
   error: string | null;
+  last_refreshed?: string | null;
+  notes?: string[];
+  warnings?: string[];
 }
 
 export type DriverInventoryPageResponse = Omit<PaginatedResponse<Record<string, string>>, "summary"> & DriverInventoryMetadata;
@@ -330,6 +352,9 @@ export interface BlocklistAnalysisRun {
 
 export interface BlocklistResponse extends PaginatedResponse<BlocklistResult> {
   data_source: string;
+  source_scope?: string;
+  source_file?: string | null;
+  source_record_count?: number | null;
   analysis_status: "success" | "stale" | "failed" | "not_analyzed" | "no_inventory" | "unsupported" | string;
   is_fresh: boolean;
   device: DriverDeviceInfo | null;
@@ -349,6 +374,9 @@ export interface BlocklistResponse extends PaginatedResponse<BlocklistResult> {
   charts: { analysis_status: ChartPoint[] };
   error: string | null;
   interpretation_note: string;
+  last_refreshed?: string | null;
+  notes?: string[];
+  warnings?: string[];
 }
 
 export interface BlocklistRunsResponse {
@@ -449,6 +477,9 @@ export interface CveAnalysisRun {
 
 export interface CveAnalysisResponse extends PaginatedResponse<CveResult> {
   data_source: string;
+  source_scope?: string;
+  source_file?: string | null;
+  source_record_count?: number | null;
   analysis_status: "success" | "stale" | "failed" | "not_analyzed" | "no_inventory" | "unsupported" | string;
   is_fresh: boolean;
   device: DriverDeviceInfo | null;
@@ -478,6 +509,9 @@ export interface CveAnalysisResponse extends PaginatedResponse<CveResult> {
   cache_info: Record<string, string | number> | null;
   error: string | null;
   interpretation_note: string;
+  last_refreshed?: string | null;
+  notes?: string[];
+  warnings?: string[];
 }
 
 export interface CveRunsResponse {

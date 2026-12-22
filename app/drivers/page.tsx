@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { api } from "@/lib/api";
+import { api, preferredSourceScope } from "@/lib/api";
 import type { DriverInventoryPageResponse } from "@/lib/types";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { LoadingState, ErrorState, EmptyState } from "@/components/dashboard/states";
@@ -37,17 +37,18 @@ export default function DriversPage() {
 
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
-    try { setData(await api.drivers({ q, state, signature, company, page, page_size: 25, sort_by: sortBy, sort_dir: sortDir })); }
+    try { setData(await api.drivers({ q, state, signature, company, page, page_size: 25, sort_by: sortBy, sort_dir: sortDir, source: preferredSourceScope() })); }
     catch (error) { setErr(errorMessage(error)); }
     finally { setLoading(false); }
   }, [q, state, signature, company, page, sortBy, sortDir]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
-    if ((!scanning && data?.scan_status !== "running") || loading) return;
+    const pipelineRunning = data?.latest_attempt?.analysis_pipeline?.status === "running";
+    if ((!scanning && data?.scan_status !== "running" && !pipelineRunning) || loading) return;
     const timer = window.setTimeout(() => { void load(); }, 1000);
     return () => window.clearTimeout(timer);
-  }, [data?.scan_status, scanning, loading, load]);
+  }, [data?.scan_status, data?.latest_attempt?.analysis_pipeline?.status, scanning, loading, load]);
   useEffect(() => {
     if (data?.scan_status !== "running") setCancelRequested(false);
   }, [data?.scan_status]);
@@ -82,7 +83,7 @@ export default function DriversPage() {
     setCancelRequested(true);
     setScanError(null);
     try {
-      await api.cancelDriverScan();
+      await api.cancelDriverScan(data.current_scan_id || undefined);
       await load();
     } catch (error) {
       setCancelRequested(false);
@@ -123,8 +124,13 @@ export default function DriversPage() {
     ? Math.min(100, Math.round((progressProcessed / progressTotal) * 100))
     : null;
   const serverScanRunning = data?.scan_status === "running";
-  const scanInProgress = scanning || serverScanRunning;
-  const emptyMessage = serverScanRunning
+  const pipeline = attempt?.analysis_pipeline;
+  const analysisInProgress = pipeline?.status === "running";
+  const scanInProgress = scanning || serverScanRunning || analysisInProgress;
+  const projectCsv = data?.source_scope === "project_csv";
+  const emptyMessage = projectCsv
+    ? "The canonical driver CSV snapshot contains no inventory records."
+    : serverScanRunning
     ? "A Windows driver scan is running. Results will appear when discovery and metadata collection complete."
     : data?.scan_status === "unsupported"
     ? "Windows driver discovery is unavailable on this backend host."
@@ -136,20 +142,23 @@ export default function DriversPage() {
 
   return (
     <div>
-      <PageHeader title="Driver Inventory" description="Read-only inventory discovered on the Windows device running this backend. Scans are stored separately for each device."
+      <PageHeader title="Driver Inventory" description={projectCsv ? "Canonical project CSV snapshot. These records are research outputs, not a Windows device scan." : "Read-only inventory discovered on the Windows device running this backend. Scans are stored separately for each device."}
         actions={<div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => void refresh()} disabled={loading || scanInProgress} className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-border bg-card hover:bg-white/5 text-sm disabled:opacity-50">
+          <button type="button" onClick={() => void refresh()} disabled={loading} className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-border bg-card hover:bg-white/5 text-sm disabled:opacity-50">
             <RefreshCw className={`h-4 w-4 ${loading && !scanInProgress ? "animate-spin" : ""}`} />Refresh
           </button>
-          <button type="button" onClick={() => void scanNow()} disabled={loading || scanInProgress || data?.scan_status === "unsupported"} className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-primary text-white hover:bg-primary/90 text-sm disabled:opacity-50">
+          <button type="button" onClick={() => void scanNow()} disabled={loading || scanInProgress || projectCsv || data?.scan_status === "unsupported"} className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-primary text-white hover:bg-primary/90 text-sm disabled:opacity-50">
             <Play className="h-4 w-4" />Scan Now
           </button>
           {scanInProgress && <button type="button" onClick={() => void cancelScan()} disabled={!serverScanRunning || cancelRequested} className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-red-500/30 bg-red-500/10 text-red-100 text-sm disabled:opacity-50">
             <Square className="h-4 w-4" />{cancelRequested ? "Cancel requested..." : "Cancel Scan"}
           </button>}
-          <a href={api.driverInventoryExportUrl()} className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-border bg-card hover:bg-white/5 text-sm"><Download className="h-4 w-4" />Export CSV</a>
+          <a href={api.driverInventoryExportUrl(data?.source_scope === "project_csv" ? "project_csv" : "current_device")} className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-border bg-card hover:bg-white/5 text-sm"><Download className="h-4 w-4" />Export CSV</a>
         </div>} />
 
+      {projectCsv && <div role="status" className="mb-4 rounded-lg border border-sky-500/30 bg-sky-500/5 p-4 text-sm text-sky-100">
+        Showing canonical CSV data from {data?.source_file || "the project snapshot"}. Windows scan controls are unavailable for this source.
+      </div>}
       {device && <Card className="mb-4">
         <CardContent className="flex flex-col gap-3 p-4 md:flex-row md:items-center md:justify-between">
           <div className="flex items-start gap-3">
@@ -197,6 +206,20 @@ export default function DriversPage() {
           <p className="text-xs text-muted">The previous successful inventory remains visible until this scan completes successfully.</p>
         </CardContent>
       </Card>}
+      {analysisInProgress && <Card className="mb-4">
+        <CardContent className="space-y-3 p-4">
+          <p className="font-medium text-text"><RefreshCw className="mr-2 inline h-4 w-4 animate-spin" />Analysing inventory scan {pipeline?.inventory_scan_id || attempt?.run_id}</p>
+          <p className="text-sm text-muted">Current stage: {pipeline?.current_stage?.replace(/_/g, " ") || "Starting analysis"}. Results are linked to this completed inventory scan.</p>
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
+            {Object.entries(pipeline?.stages || {}).map(([name, stage]) => (
+              <span key={name}>{name.replace(/_/g, " ")}: {stage.status || "pending"}</span>
+            ))}
+          </div>
+        </CardContent>
+      </Card>}
+      {pipeline?.status === "failed" && pipeline.error && <div role="alert" className="mb-4 rounded-lg border border-red-500/30 bg-red-500/5 p-3 text-sm text-red-200">
+        Automatic analysis failed: {pipeline.error}. The previous successful analysis outputs remain available.
+      </div>}
       {attempt?.status === "success" && metadataErrors > 0 && <div role="status" className="mb-4 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-sm text-amber-100">
         Scan completed and published with {metadataErrors.toLocaleString()} per-driver metadata error{metadataErrors === 1 ? "" : "s"}. See the Metadata Issues column for affected records.
       </div>}

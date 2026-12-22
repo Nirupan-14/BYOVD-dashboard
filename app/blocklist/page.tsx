@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Download, LoaderCircle, Play, RefreshCw } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, preferredSourceScope } from "@/lib/api";
 import type { BlocklistAnalysisRun, BlocklistResponse, BlocklistResult, BlocklistRunsResponse } from "@/lib/types";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { useDashboardSnapshotRefresh } from "@/components/dashboard/snapshot-watcher";
@@ -40,7 +40,7 @@ export default function BlocklistPage() {
     setErr(null);
     try {
       const [current, history] = await Promise.all([
-        api.blocklist({ q, status, company, page, page_size: 25, sort_by: sortBy, sort_dir: sortDir }),
+        api.blocklist({ q, status, company, page, page_size: 25, sort_by: sortBy, sort_dir: sortDir, source: preferredSourceScope() }),
         api.blocklistRuns(10),
       ]);
       setData(current);
@@ -92,11 +92,12 @@ export default function BlocklistPage() {
   ];
 
   const summary = data?.summary;
+  const projectCsv = data?.source_scope === "project_csv";
   const device = data?.device;
   const latest = data?.latest_analysis;
   const scan = data?.inventory_scan;
-  const canAnalyze = Boolean(device && scan && !analyzing);
-  const canExport = Boolean(latest && data?.is_fresh);
+  const canAnalyze = Boolean(device && scan && !analyzing && !projectCsv);
+  const canExport = Boolean((latest && data?.is_fresh) || projectCsv);
   const isStale = Boolean(data?.results_inventory_scan_id && scan && data.results_inventory_scan_id !== scan.run_id);
   const previousSuccessIsStale = Boolean(latest && scan && latest.inventory_scan_id !== scan.run_id);
   const metrics: { label: string; value: number; color: string }[] = [
@@ -117,7 +118,7 @@ export default function BlocklistPage() {
     <div>
       <PageHeader
         title="Microsoft Vulnerable Driver Blocklist"
-        description="Compare this device’s latest successful Driver Inventory scan with SHA256 deny rules in Microsoft’s enforced policy XML. A hash match is evidence only—not confirmation of exploitability or current vulnerability."
+        description={projectCsv ? "Canonical project CSV snapshot of Microsoft blocklist analysis. Hash matches are evidence only—not confirmation of exploitability or current vulnerability." : "Compare this device’s latest successful Driver Inventory scan with SHA256 deny rules in Microsoft’s enforced policy XML. A hash match is evidence only—not confirmation of exploitability or current vulnerability."}
         actions={
           <div className="flex flex-wrap gap-2">
             <button
@@ -139,7 +140,7 @@ export default function BlocklistPage() {
             </button>
             {canExport && (
               <a
-                href={api.blocklistExportUrl()}
+                href={api.blocklistExportUrl(data?.source_scope === "project_csv" ? "project_csv" : "current_device")}
                 className="inline-flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2 text-sm hover:bg-white/5"
               >
                 <Download className="h-4 w-4" />Export results
@@ -160,6 +161,9 @@ export default function BlocklistPage() {
           Analysis request failed: {actionError}
         </div>
       )}
+      {projectCsv && <div role="status" className="mb-4 rounded-lg border border-sky-500/30 bg-sky-500/5 p-4 text-sm text-sky-100">
+        Showing canonical CSV data from {data?.source_file || "the project snapshot"}. Current-device analysis controls are unavailable for this source.
+      </div>}
       {data?.error && data.analysis_status !== "no_inventory" && (
         <div role="alert" className="mb-4 rounded-lg border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-200">
           Latest analysis attempt failed: {data.error}
@@ -222,7 +226,7 @@ export default function BlocklistPage() {
             ))}
           </div>
 
-          {data.analysis_status === "success" && (
+          {data.analysis_status === "success" && !projectCsv && (
             <p className="mb-3 text-xs text-muted">
               Analysis is associated with inventory scan <span className="font-mono">{latest?.inventory_scan_id}</span>.
               A blocklist hash match is not a vulnerability determination.

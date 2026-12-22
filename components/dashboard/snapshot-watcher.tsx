@@ -35,6 +35,13 @@ export function DashboardSnapshotWatcher() {
           status.latest_run?.run_id || "",
           status.latest_run?.status || "",
           status.latest_run?.scan_time || "",
+          status.inventory_scan_status || "",
+          status.latest_inventory_scan?.run_id || "",
+          status.latest_inventory_scan?.status || "",
+          status.latest_inventory_scan?.scan_time || "",
+          status.latest_inventory_attempt?.run_id || "",
+          status.latest_inventory_attempt?.status || "",
+          status.latest_inventory_attempt?.scan_time || "",
         ].join("|");
         if (initialized && nextToken !== snapshotToken) {
           window.dispatchEvent(new Event(SNAPSHOT_CHANGED_EVENT));
